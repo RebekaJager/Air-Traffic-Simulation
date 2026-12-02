@@ -1,33 +1,41 @@
-function [ATC_instructions] = ATC_instructions_number(C)
-% ATC_INSTRUCTIONS_NUMBER - Get the number of separation ATC instructions
-%   given in a controlled traffic structure.
+function [n] = ATC_instructions_number(C)
+% ATC_INSTRUCTIONS_NUMBER - Count the number of active ATC clearances
+%   (speed, heading, flight level, or vertical rate) issued in the current
+%   simulation step without double-counting paired FL/vertical-rate commands.
 %
 %   Syntax
-%       [ATC_instructions] = ATC_INSTRUCTIONS_NUMBER(C)
+%       [n] = ATC_INSTRUCTIONS_NUMBER(C)
 %
-%   Input Arguments
-%      * C as structure, structure of controlled traffic data.
+%   Input Argument
+%       * C as structure, traffic state output of SectorManager / conflictSolve
 %
-%   Output Arguments
-%      * ATC_instructions as double, the number of aircraft recieving ATC
-%         instructions. Serves as a KPI.
+%   Output Argument
+%       * n as double, number of issued ATC clearance events
 
+n = 0;
 
-if isfield(C, 'velocity_atc')
-    ATC_inst1 = length([C(:).velocity_atc]);
-else
-    ATC_inst1 = 0;
-end
-if isfield(C, 'heading_atc')
-    ATC_inst2 = length([C(:).heading_atc]);
-else
-    ATC_inst2 = 0;
-end
-if isfield(C, 'flightlevel_atc')
-    ATC_inst3 = length([C(:).flightlevel_atc]);
-else
-    ATC_inst3 = 0;
+if isempty(C)
+    return;
 end
 
-ATC_instructions = ATC_inst1 + ATC_inst2 + ATC_inst3;
+has_vel = isfield(C, 'velocity_atc');
+has_hdg = isfield(C, 'heading_atc');
+has_fl  = isfield(C, 'flightlevel_atc');
+has_vr  = isfield(C, 'vertical_rate_atc');
+
+for i = 1 : length(C)
+    if has_vel && ~isempty(C(i).velocity_atc)
+        n = n + 1;
+    end
+    if has_hdg && ~isempty(C(i).heading_atc)
+        n = n + 1;
+    end
+    % Count flight level and vertical rate clearance once if issued together
+    fl_issued = has_fl && ~isempty(C(i).flightlevel_atc);
+    vr_issued = has_vr && ~isempty(C(i).vertical_rate_atc);
+    if fl_issued || vr_issued
+        n = n + 1;
+    end
+end
+
 end
