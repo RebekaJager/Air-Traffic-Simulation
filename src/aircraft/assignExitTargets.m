@@ -5,6 +5,17 @@ function D = assignExitTargets(D, bordershp)
 %
 %   Syntax
 %       D = ASSIGNEXITTARGETS(D, bordershp)
+%
+%   Input Arguments
+%       * D as structure, structure of traffic data
+%       * bordershp as geopolyshape, shape file of area, with the added field for
+%          marking aircraft inside the area
+% 
+%   Output Arguments
+%       * D as structure, structure of traffic data
+%
+
+
 
 if isempty(D)
     return;
