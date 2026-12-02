@@ -1,4 +1,4 @@
-      clearvars -except sim_ctrl sa_*;   % keep the settings of sensitivity_analysis.m
+clearvars -except sim_ctrl sa_*;   % keep the settings of sensitivity_analysis.m
 if ~exist('sim_ctrl', 'var'), clc; end   % no clc when started by sensitivity_analysis.m (keeps its progress log)
 
 %% Simulation control (set by sensitivity_analysis.m; defaults for standalone runs)
@@ -13,6 +13,7 @@ time = [];
 CMs = struct();
 t = 20;
 [lat, lon, d, bordershp, areashp] = areaCalc('HU', t);
+tmaVol = tmaCalc();   % TMA / MTMA / MCTR exclusion volumes for Budapest ACC
 
 
 %% Set simulation resolution
@@ -29,15 +30,15 @@ params = defaultErrorParams();
 params.dt_sec = dt_sec;   % keep tau_mem consistent with the time step
 
 %% Traffic cache
-% The traffic input (ADS-B snapshots, filtered to the area) does not depend on
-% any model parameter, so it is downloaded and processed ONCE and stored in
+% The traffic input (ADS-B snapshots, filtered to the ACC airspace) does not depend
+% on any model parameter, so it is downloaded and processed ONCE and stored in
 % data/cache. All later runs (and all parallel workers) read it from there.
 i_start = 10000;
 i_end   = 14000;     % max: 235955
 cache_root = getenv('PROJECT_ROOT');
 if isempty(cache_root), cache_root = pwd; end
 cache_dir  = fullfile(cache_root, 'data', 'cache');
-cache_file = fullfile(cache_dir, sprintf('traffic_HU_t%d_m%d_i%d-%d.mat', t, multiplier, i_start, i_end));
+cache_file = fullfile(cache_dir, sprintf('traffic_HU_ACC_t%d_m%d_i%d-%d.mat', t, multiplier, i_start, i_end));
 use_cache  = isfile(cache_file);
 if use_cache
     TrafficCache = load(cache_file, 'D0', 'D_all', 'now_posix');
@@ -50,29 +51,29 @@ end
 if use_cache
     D = TrafficCache.D0;
 else
-    % Get arcived data point
+    % Get archived data point
     S = historicalLoad(5000);
     % Process data to traffic simulation's own format
     D = stateProcess(S.aircraft);
-    % Filter for area
+    % Filter for surrounding area
     D = getInside(D, areashp);
     D = D([D(:).inside] == 1);
-    % Filter for controlled airspace vertical limits (FL095 - FL660)
-    D = D([D(:).flightlevel] >= 95 & [D(:).flightlevel] < 660);
-    %% Traffic Simulation
+    % Filter for Budapest ACC vertical limits (FL095 - FL660) and exclude TMA/MTMA/MCTR
+    D = filterACC(D, tmaVol, 95, 660);
+    % Mark aircraft inside Hungarian FIR border
     D = getInside(D, bordershp);
     TrafficCache.D0 = D;
 end
-% Filter for aircraft inside the area
+% Assign exit targets and filter for aircraft inside the area
 D = assignExitTargets(D, bordershp);
 D2 = D([D(:).inside] == 1);
-%%
+
+%% Main simulation loop
 current_config_id = 0;
 History_Config = [];
 History_Workload = {};
 n_steps = numel(i_start : multiplier : i_end);
 now_posix_log = nan(1, n_steps);
-%t_now_posix = NaN;  History_Fallback = [];  History_MaxSec = [];
 
 for i = i_start : multiplier : i_end
     i
@@ -110,20 +111,21 @@ for i = i_start : multiplier : i_end
         now_posix = NaN;
         if isfield(S, 'now'), now_posix = S.now; end
         D_all_updated = stateProcess(S.aircraft);
-        % Filter for area
+        % Filter for surrounding area
         D_all_updated = getInside(D_all_updated, areashp);
         D_all_updated = D_all_updated([D_all_updated(:).inside] == 1);
+        % Filter for Budapest ACC vertical limits and exclude TMA/MTMA/MCTR
+        D_all_updated = filterACC(D_all_updated, tmaVol, 95, 660);
         D_all_updated = getInside(D_all_updated, bordershp);
         TrafficCache.D_all{k_step}     = D_all_updated;
         TrafficCache.now_posix(k_step) = now_posix;
     end
     now_posix_log(k_step) = now_posix;
-    %t_now_posix = now_posix;
     
     D = updatePos(D, D_all_updated); 
     D = getInside(D, bordershp);
-    % Filter for controlled airspace vertical limits (FL095 - FL660)
-    D = D([D(:).flightlevel] >= 95 & [D(:).flightlevel] < 660);
+    % Ensure simulated inside aircraft remain within Budapest ACC boundaries
+    D = filterACC(D, tmaVol, 95, 660);
     D = assignExitTargets(D, bordershp);
     D2 = D([D(:).inside] == 1);
     % v = stateMapping_simple(D, 0);
