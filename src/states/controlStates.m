@@ -1,135 +1,146 @@
-function [D] = controlStates(D, C, varargin)
+function [D] = controlStates(D, C, error, error_val, dt_sec)
 % CONTROLSTATES - Return structure of controlled traffic.
 %
 %   Syntax
-%       [D] = CONTROLSTATES(D, C) Use default parameters for pilot error rate
-%        (0.5%) and wrongness (20%).
-%       [D] = CONTROLSTATES(D, C, pilot_error_rate, wrongness) User defined pilot
-%        error rate and wrongness.
+%       [D] = CONTROLSTATES(D, C)
+%       [D] = CONTROLSTATES(D, C, error, error_val, dt_sec)
 %
 %   Input Arguments
 %      * D as structure, structure of traffic data.
-%      * C as structure, structure of traffic data appended with controller intention
-%      * pilot_error_rate as double, the error rate of pilots in implementing ATC
-%         actions as a percentage.
-%      * wrongness as double, percentage showing how wrongly are pilot error
-%         implementations deviate from correct implementation. Eg. 20% deviation
-%         results in heading of 120 degrees instead of 100 degrees. Increase or
-%         decrease is assigned randomly. If multiple parameters are requested by
-%         ATC than all of them are mistaken.
+%      * C as structure, structure of traffic data appended with controller intention.
+%      * error as double, flag enabling pilot execution error (0 or 1).
+%      * error_val as double, pilot execution multiplier when error == 1.
+%      * dt_sec as double, simulation time step in seconds (default: 10).
 %
 %   Output Argument
-%      * D as structure, structure of traffic data, changed according to ATC
-%         instruction and moved accoring to step time.
+%      * D as structure, structure of traffic data updated with ATC instructions
+%         and post-vectoring resume timers (without altitude teleportation).
 
+if nargin < 3 || isempty(error)
+    error = 0;
+end
+if nargin < 4 || isempty(error_val)
+    error_val = 1;
+end
+if nargin < 5 || isempty(dt_sec)
+    dt_sec = 10; % default simulation step [s]
+end
 
-    pilot_error_rate = 0.5;
-    wrongness = 20;
-    dt_sec = 10;
+if isempty(C)
+    return;
+end
 
-    if nargin == 2
-        % defaults
-    elseif nargin == 3
-        dt_sec = varargin{1};
-    elseif nargin == 4
-        pilot_error_rate = varargin{1};
-        wrongness = varargin{2};
-    elseif nargin == 5
-        pilot_error_rate = varargin{1};
-        wrongness = varargin{2};
-        dt_sec = varargin{3};
-    else
-        error('Incorrect number of input arguments.')
+% Ensure post-vectoring timer and target_fl fields exist on D
+if ~isfield(D, 'resume_timer_sec')
+    [D.resume_timer_sec] = deal(NaN);
+end
+if ~isfield(D, 'was_vectored')
+    [D.was_vectored] = deal(false);
+end
+if ~isfield(D, 'target_fl')
+    [D.target_fl] = deal(NaN);
+end
+
+% Advance countdown timers for all previously vectored aircraft inside sector
+for d_i = 1:length(D)
+    if D(d_i).inside == 1 && ~isnan(D(d_i).resume_timer_sec) && D(d_i).resume_timer_sec > 0
+        D(d_i).resume_timer_sec = max(0, D(d_i).resume_timer_sec - dt_sec);
     end
+end
 
-    implementing_idx_fl  = isfield(C, 'flightlevel_atc') && ~all(cellfun(@isempty, {C(:).flightlevel_atc}));
-    implementing_idx_hd  = isfield(C, 'heading_atc') && ~all(cellfun(@isempty, {C(:).heading_atc}));
-    implementing_idx_vel = isfield(C, 'velocity_atc') && ~all(cellfun(@isempty, {C(:).velocity_atc}));
-    implementing_idx_vs  = isfield(C, 'vertical_rate_atc') && ~all(cellfun(@isempty, {C(:).vertical_rate_atc}));
+% Build lookup map of ICAO24 identifiers in D
+D_icao = {D.ICAO24};
 
-    implementing_idx = zeros(1, length(C));
-    for k = 1:length(C)
-        if (implementing_idx_hd && ~isempty(C(k).heading_atc)) || ...
-           (implementing_idx_fl && ~isempty(C(k).flightlevel_atc)) || ...
-           (implementing_idx_vel && ~isempty(C(k).velocity_atc)) || ...
-           (implementing_idx_vs && ~isempty(C(k).vertical_rate_atc))
-            implementing_idx(k) = 1;
-        end
+for i = 1:length(C)
+    idx_D = find(strcmp(D_icao, C(i).ICAO24), 1);
+    if isempty(idx_D)
+        continue;
     end
-
-    idx_to_change = find(implementing_idx == 1);
-    human_error_nr = round(length(idx_to_change) * (pilot_error_rate / 100));
-    idx_to_change_w_error = idx_to_change(randperm(length(idx_to_change), human_error_nr));
-
-    for k = 1 : length(idx_to_change)
-        idx = idx_to_change(k);
-        has_error = ismember(idx, idx_to_change_w_error);
-        error_mult = (1 + (wrongness / 100) * (2 * rand - 1));
-
-        if isfield(C, 'heading_atc') && ~isempty(C(idx).heading_atc)
-            C(idx).heading = mod(C(idx).heading_atc * (1 + (has_error * (error_mult - 1))), 360);
+    
+    has_vel_atc = isfield(C, 'velocity_atc')      && ~isempty(C(i).velocity_atc);
+    has_hdg_atc = isfield(C, 'heading_atc')       && ~isempty(C(i).heading_atc);
+    has_fl_atc  = isfield(C, 'flightlevel_atc')   && ~isempty(C(i).flightlevel_atc);
+    has_vr_atc  = isfield(C, 'vertical_rate_atc') && ~isempty(C(i).vertical_rate_atc);
+    
+    % Update velocity
+    if has_vel_atc
+        vel_update = C(i).velocity_atc;
+        if error == 1
+            vel_update = vel_update * error_val;
         end
-        if isfield(C, 'flightlevel_atc') && ~isempty(C(idx).flightlevel_atc)
-            C(idx).flightlevel = C(idx).flightlevel_atc * (1 + (has_error * (error_mult - 1)));
-        end
-        if isfield(C, 'velocity_atc') && ~isempty(C(idx).velocity_atc)
-            C(idx).velocity = C(idx).velocity_atc * (1 + (has_error * (error_mult - 1)));
-        end
-        if isfield(C, 'vertical_rate_atc') && ~isempty(C(idx).vertical_rate_atc)
-            C(idx).vertical_rate = C(idx).vertical_rate_atc * (1 + (has_error * (error_mult - 1)));
-        end
+        D(idx_D).velocity = max(0, vel_update);
     end
-
-    calls_D = {D.callsign};
-    calls_C = {C.callsign};
-    [Lia, Locb] = ismember(calls_D, calls_C);
-
-    idx_D = find(Lia);
-    idx_C = Locb(Lia);
-
-    if ~isempty(idx_D)
-        hdg_update = {C(idx_C).heading};
-        fl_update  = {C(idx_C).flightlevel};
-        vel_update = {C(idx_C).velocity};
-        vrr_update = {C(idx_C).vertical_rate};
-
-        [D(idx_D).heading]       = hdg_update{:};
-        [D(idx_D).flightlevel]   = fl_update{:};
-        [D(idx_D).velocity]      = vel_update{:};
-        [D(idx_D).vertical_rate] = vrr_update{:};
-
-        fl_array = [C(idx_C).flightlevel];
-        alt_update = num2cell(fl_array * 100);
-        [D(idx_D).altitude] = alt_update{:};
-
-        % Update simulation-time post-vectoring countdown timers
-        if isfield(D, 'resume_timer_sec')
-            for m = 1:length(idx_D)
-                d_i = idx_D(m);
-                c_i = idx_C(m);
-
-                if ~isnan(D(d_i).resume_timer_sec) && D(d_i).resume_timer_sec > 0
-                    D(d_i).resume_timer_sec = max(0, D(d_i).resume_timer_sec - dt_sec);
-                end
-
-                is_resume   = isfield(C, 'is_resume_req') && ~isempty(C(c_i).is_resume_req) && C(c_i).is_resume_req;
-                is_approved = isfield(C, 'ATC_approval') && ~isempty(C(c_i).ATC_approval) && (C(c_i).ATC_approval == 1);
-                has_hdg_atc = isfield(C, 'heading_atc') && ~isempty(C(c_i).heading_atc);
-
-                if is_resume
-                    if is_approved
-                        D(d_i).resume_timer_sec = NaN;
-                        if isfield(D, 'was_vectored'), D(d_i).was_vectored = false; end
-                    else
-                        % Conflict prevented immediate return: retry after 60 simulation seconds
-                        D(d_i).resume_timer_sec = 60;
-                    end
-                elseif has_hdg_atc && ~is_approved
-                    % ATC issued a conflict-resolution vector: start/reset 5-min (300 s) simulation timer
-                    D(d_i).resume_timer_sec = 300;
-                    if isfield(D, 'was_vectored'), D(d_i).was_vectored = true; end
-                end
-            end
+    
+    % Update heading
+    if has_hdg_atc
+        hdg_update = C(i).heading_atc;
+        if error == 1
+            hdg_update = hdg_update * error_val;
+        end
+        D(idx_D).heading = mod(hdg_update, 360);
+    end
+    
+    % Update vertical rate first (so level-off vr == 0 is known below)
+    if has_vr_atc
+        vr_update = C(i).vertical_rate_atc;
+        if error == 1
+            vr_update = vr_update * error_val;
+        end
+        D(idx_D).vertical_rate = vr_update;
+        if abs(vr_update) <= 50 && ~has_fl_atc
+            D(idx_D).target_fl = NaN;
         end
     end
+    
+    % Update flight level / altitude WITHOUT instantaneous teleportation
+    if has_fl_atc
+        fl_update = C(i).flightlevel_atc;
+        if error == 1
+            fl_update = fl_update * error_val;
+        end
+        fl_update = max(120, min(400, fl_update));
+        
+        % Snap altitude ONLY when leveling off (vr == 0) or already within 250 ft
+        is_leveling_off = (has_vr_atc && abs(C(i).vertical_rate_atc) <= 50) || ...
+                          (abs(D(idx_D).flightlevel - fl_update) <= 2.5);
+        if is_leveling_off
+            D(idx_D).flightlevel   = fl_update;
+            D(idx_D).altitude      = fl_update * 100;
+            D(idx_D).vertical_rate = 0;
+            D(idx_D).target_fl     = NaN;
+        else
+         % Set target flight level and align climb/descent sign with target direction
+         D(idx_D).target_fl = fl_update;
+         vr_mag = abs(D(idx_D).vertical_rate);
+         if vr_mag <= 50
+             vr_mag = 2000;
+         end
+         if fl_update > D(idx_D).flightlevel
+             D(idx_D).vertical_rate = vr_mag;
+         elseif fl_update < D(idx_D).flightlevel
+             D(idx_D).vertical_rate = -vr_mag;
+         end
+     end
+    end
+    
+    % Post-vectoring resume timer management
+    is_resume   = isfield(C, 'is_resume_req') && C(i).is_resume_req;
+    is_approved = isfield(C, 'ATC_approval')  && ~isempty(C(i).ATC_approval) && C(i).ATC_approval == 1;
+    
+    if is_resume
+        if is_approved
+            % Aircraft resumed own navigation toward exit target: clear timer
+            D(idx_D).resume_timer_sec = NaN;
+            if isfield(D, 'was_vectored'), D(idx_D).was_vectored = false; end
+        else
+            % Resume request denied due to traffic: retry in 1 minute (60 s)
+            D(idx_D).resume_timer_sec = 60;
+        end
+    elseif has_hdg_atc && ~is_approved
+        % ATC issued a conflict-resolution vector: start/reset 5-min (300 s) simulation timer
+        D(idx_D).resume_timer_sec = 300;
+        if isfield(D, 'was_vectored'), D(idx_D).was_vectored = true; end
+    end
+end
+
 end
