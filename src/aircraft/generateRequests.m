@@ -1,8 +1,9 @@
 function [C1] = generateRequests(D, varargin)
 
-% GENERATEREQUESTS - Generate randomized pilot requests. The exact value of
-%   requested change is randomized within a specified range. The changed
-%   flight parameter and the sign of change is randomly selected.
+% GENERATEREQUESTS - Generate randomized pilot requests and post-vectoring
+%   resume-own-navigation requests. The exact value of randomized requested
+%   change is selected within a specified range. The changed flight
+%   parameter and the sign of change is randomly selected.
 % 
 %   Syntax
 %       [C1] = GENERATEREQUESTS(D) Use default parameters for request rate and
@@ -14,12 +15,12 @@ function [C1] = generateRequests(D, varargin)
 % 
 %   Input Arguments
 %      * D as structure, structure of traffic data
-%         ac as double, precentage of aircraft that make a request. Deafault value
+%         ac as double, percentage of aircraft that make a request. Default value
 %         is 5%. Input as the percent value.
 %         heading_change as double, vector containing possible values for
-%         requested change in heading. Deafult value is heading_change = [10, 20,
+%         requested change in heading. Default value is heading_change = [10, 20,
 %         30, 40, 50, 60, 70, 80, 90].
-%      * flighlevel_change as double, vector containing possible values for
+%      * flightlevel_change as double, vector containing possible values for
 %         requested change in flight level. Default value is flightlevel_change =
 %         [10 20 30 40 50 60 70 80 90 100].
 %      * speed_change as double, vector containing possible percentage values for
@@ -27,26 +28,26 @@ function [C1] = generateRequests(D, varargin)
 %         30, 40].
 % 
 %   Output Argument
-%      * C1 as structure, structure of traffic data apended with pilot requests.
+%      * C1 as structure, structure of traffic data appended with pilot requests.
 
 switch nargin
     case 1 % use default parameters for request rate and request range
         ac = 5/100;
         heading_change = [10, 20, 30, 40, 50, 60, 70, 80, 90]; % degrees
         flightlevel_change = [10 20 30 40 50 60 70 80 90 100]; % flight levels
-        speed_change = [5, 10, 20, 30, 40]; %precentages
+        speed_change = [5, 10, 20, 30, 40]; % percentages
     case 2 % user defined request rate and default request range
         ac = varargin{1};
         heading_change = [10, 20, 30, 40, 50, 60, 70, 80, 90]; % degrees
         flightlevel_change = [10 20 30 40 50 60 70 80 90 100]; % flight levels
-        speed_change = [5, 10, 20, 30, 40]; %precentages
+        speed_change = [5, 10, 20, 30, 40]; % percentages
     case 5 % user defined request rate and request range
         ac = varargin{1};
         heading_change = varargin{2}; % degrees
         flightlevel_change = varargin{3}; % flight levels
-        speed_change = varargin{4}; %precentages
+        speed_change = varargin{4}; % percentages
     otherwise
-        error('Incorect number of input  arguments.')
+        error('Incorrect number of input arguments.')
 end
 
 % Input fallback just in case 'ac' is passed as 5 instead of 0.05
@@ -61,9 +62,41 @@ if n_ac == 0
     return; % Early exit if no aircraft in sector
 end
 
-n = round(ac * n_ac);  % number of A/C making request
-% BUG FIX: use length(C1) instead of length(D) to prevent out-of-bounds indexing
-req = randperm(n_ac, n); % requesting aircraft indices
+% Initialize resume flag field so downstream functions see a consistent schema
+if ~isfield(C1, 'is_resume_req')
+    [C1.is_resume_req] = deal(false);
+else
+    [C1.is_resume_req] = deal(false);
+end
+
+% 1. POST-VECTORING RESUME REQUESTS (Priority over randomized requests)
+has_resume_fields = isfield(C1, 'was_vectored') && isfield(C1, 'resume_timer_sec') && ...
+                    isfield(C1, 'target_lat')   && isfield(C1, 'target_lon');
+
+is_resuming = false(1, n_ac);
+if has_resume_fields
+    for idx = 1 : n_ac
+        if C1(idx).was_vectored && ~isnan(C1(idx).resume_timer_sec) && C1(idx).resume_timer_sec <= 0 && ...
+           ~isnan(C1(idx).target_lat) && ~isnan(C1(idx).target_lon)
+            
+            resume_hdg = azimuth(C1(idx).latitude, C1(idx).longitude, ...
+                                 C1(idx).target_lat, C1(idx).target_lon);
+            C1(idx).heading_req   = mod(resume_hdg, 360);
+            C1(idx).is_resume_req = true;
+            is_resuming(idx)      = true;
+        end
+    end
+end
+
+% 2. RANDOMIZED PILOT REQUESTS (Only for aircraft not currently resuming navigation)
+eligible_idx = find(~is_resuming);
+n_eligible   = length(eligible_idx);
+if n_eligible == 0
+    return;
+end
+
+n = round(ac * n_eligible);  % number of A/C making randomized request
+req = eligible_idx(randperm(n_eligible, n)); % requesting aircraft indices
 
 for i = 1 : n
     idx = req(i); % Sequential read from the already shuffled index array
@@ -71,11 +104,11 @@ for i = 1 : n
     
     if req_type < 0.3333   % new heading
         delta_hdg = heading_change(randi(length(heading_change)));
-        % BUG FIX: randomly assign turning direction (+ or -)
+        % Randomly assign turning direction (+ or -)
         if rand() < 0.5
             delta_hdg = -delta_hdg;
         end
-        % BUG FIX: Keep heading between 0-360 degrees
+        % Keep heading between 0-360 degrees
         C1(idx).heading_req = mod(C1(idx).heading + delta_hdg, 360);
         
     elseif req_type < 0.6666   % new flightlevel
@@ -86,7 +119,7 @@ for i = 1 : n
         valid_plus = (new_fl_plus >= 120 && new_fl_plus <= 400);
         valid_minus = (new_fl_minus >= 120 && new_fl_minus <= 400);
         
-        % BUG FIX: Safe flight level validation preventing out-of-bounds FL assignments
+        % Safe flight level validation preventing out-of-bounds FL assignments
         if valid_plus && valid_minus
             if rand() <= 0.5
                 C1(idx).flightlevel_req = new_fl_plus;
@@ -101,7 +134,7 @@ for i = 1 : n
         % If neither is valid, no valid request can be made, keep it unchanged.
         
     else    % new speed
-        % BUG FIX: Divide percentage by 100
+        % Divide percentage by 100
         delta_vel_percent = speed_change(randi(length(speed_change))) / 100;
         delta_vel = C1(idx).velocity * delta_vel_percent;
         
