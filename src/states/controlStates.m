@@ -142,5 +142,17 @@ for i = 1:length(C)
         if isfield(D, 'was_vectored'), D(idx_D).was_vectored = true; end
     end
 end
-
+% Clear transient per-step request and ATC command fields on all aircraft in D
+% so instructions are neither re-counted nor re-perturbed in subsequent steps.
+transient_empty = {'heading_atc', 'velocity_atc', 'flightlevel_atc', 'vertical_rate_atc', ...
+    'heading_req', 'velocity_req', 'flightlevel_req', 'vertical_rate_req', ...
+    'ATC_approval'};
+for f = 1:numel(transient_empty)
+    if isfield(D, transient_empty{f})
+        [D.(transient_empty{f})] = deal([]);
+    end
+end
+if isfield(D, 'is_resume_req')
+    [D.is_resume_req] = deal(false);
+end
 end
