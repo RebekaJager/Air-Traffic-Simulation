@@ -55,12 +55,17 @@ FL_MIN = 120;
 FL_MAX = 400;
 LOOKAHEAD_MIN = 5;
 
+
+has_ownership = isfield(C_out, 'is_owned');
+
 % 1. EVALUATE PILOT REQUESTS
 for i = 1:n_ac
     has_vel_req = isfield(C_out, 'velocity_req')    && ~isempty(C_out(i).velocity_req);
     has_hdg_req = isfield(C_out, 'heading_req')     && ~isempty(C_out(i).heading_req);
     has_fl_req  = isfield(C_out, 'flightlevel_req') && ~isempty(C_out(i).flightlevel_req);
-    
+    if has_ownership && ~C_out(i).is_owned
+        continue;
+    end
     if has_vel_req || has_hdg_req || has_fl_req
         C_test = C_out;
         if has_vel_req
@@ -118,9 +123,11 @@ for i = 1:n_ac
 end
 
 % 3. RESOLVE CURRENT & PREDICTED CONFLICTS USING CONFLICT MATRIX (CM)
+has_ownership = isfield(C_out, 'is_owned');
 max_iter = 10;
 iter = 0;
 CM_curr = CM;
+unresolvable = false(n_ac, n_ac);
 
 while iter < max_iter
     iter = iter + 1;
@@ -129,8 +136,9 @@ while iter < max_iter
         CM_curr = conflictDetect(C_work, LOOKAHEAD_MIN);
     end
     
-    % Extract upper-triangular conflict pairs from symmetric CM_curr
-    [r_idx, c_idx] = find(triu(CM_curr, 1) > 0);
+    % Extract active conflict pairs that have not yet been marked unresolvable
+    cand_mask = (triu(CM_curr, 1) > 0) & ~unresolvable;
+    [r_idx, c_idx] = find(cand_mask);
     if isempty(r_idx)
         break;
     end
@@ -144,14 +152,15 @@ while iter < max_iter
     if c_type == 1
         % TYPE 1: Horizontal conflict at same level (no vertical velocity)
         % Strategy A: Heading vectors (+/- 20, +/- 30 deg)
-        % Strategy B: Speed adjustment (+/- 10%)
-        % Strategy C: Realistic RVSM climb/descent (+/- 20 FL via target_fl)
         hdg_offsets = [20, -20, 30, -30];
         for ac_idx = [idx1, idx2]
+            if has_ownership && ~C_out(ac_idx).is_owned
+                continue;
+            end
             orig_hdg = C_work(ac_idx).heading;
             for d_h = hdg_offsets
                 C_work(ac_idx).heading = mod(orig_hdg + d_h, 360);
-                if is_pair_clear_cm(C_work, idx1, idx2, LOOKAHEAD_MIN)
+                if is_valid_resolution(C_work, idx1, idx2, ac_idx, CM_curr, LOOKAHEAD_MIN)
                     C_out(ac_idx).heading_atc = C_work(ac_idx).heading;
                     if ~isempty(C_out(ac_idx).ATC_approval) && C_out(ac_idx).ATC_approval == 1
                         C_out(ac_idx).ATC_approval = 0;
@@ -168,10 +177,13 @@ while iter < max_iter
         if ~resolved
             spd_factors = [0.90, 1.10];
             for ac_idx = [idx1, idx2]
+                if has_ownership && ~C_out(ac_idx).is_owned
+                    continue;
+                end
                 orig_vel = C_work(ac_idx).velocity;
                 for sf = spd_factors
                     C_work(ac_idx).velocity = orig_vel * sf;
-                    if is_pair_clear_cm(C_work, idx1, idx2, LOOKAHEAD_MIN)
+                    if is_valid_resolution(C_work, idx1, idx2, ac_idx, CM_curr, LOOKAHEAD_MIN)
                         C_out(ac_idx).velocity_atc = C_work(ac_idx).velocity;
                         if ~isempty(C_out(ac_idx).ATC_approval) && C_out(ac_idx).ATC_approval == 1
                             C_out(ac_idx).ATC_approval = 0;
@@ -189,6 +201,9 @@ while iter < max_iter
         if ~resolved
             fl_offsets = [20, -20];
             for ac_idx = [idx1, idx2]
+                if has_ownership && ~C_out(ac_idx).is_owned
+                    continue;
+                end
                 orig_fl = C_work(ac_idx).flightlevel;
                 orig_vr = C_work(ac_idx).vertical_rate;
                 orig_tf = C_work(ac_idx).target_fl;
@@ -197,7 +212,7 @@ while iter < max_iter
                     if fl_new >= FL_MIN && fl_new <= FL_MAX
                         C_work(ac_idx).target_fl     = fl_new;
                         C_work(ac_idx).vertical_rate = sign(d_fl) * 2000;
-                        if is_pair_clear_cm(C_work, idx1, idx2, LOOKAHEAD_MIN)
+                        if is_valid_resolution(C_work, idx1, idx2, ac_idx, CM_curr, LOOKAHEAD_MIN)
                             C_out(ac_idx).flightlevel_atc   = fl_new;
                             C_out(ac_idx).vertical_rate_atc = sign(d_fl) * 2000;
                             C_out(ac_idx).target_fl         = fl_new;
@@ -219,14 +234,16 @@ while iter < max_iter
     else
         % TYPE 2 (and higher): Conflict involving climbing/descending aircraft
         % Strategy A: Level-off or adjust vertical rate (+/- 500 fpm)
-        % Strategy B: Heading vector (+/- 20, +/- 30 deg)
         for ac_idx = [idx1, idx2]
+            if has_ownership && ~C_out(ac_idx).is_owned
+                continue;
+            end
             orig_vr = C_work(ac_idx).vertical_rate;
             if abs(orig_vr) > 50 % Climbing or descending aircraft
                 vr_candidates = [0, orig_vr * 0.5, orig_vr + 500, orig_vr - 500];
                 for vr_new = vr_candidates
                     C_work(ac_idx).vertical_rate = vr_new;
-                    if is_pair_clear_cm(C_work, idx1, idx2, LOOKAHEAD_MIN)
+                    if is_valid_resolution(C_work, idx1, idx2, ac_idx, CM_curr, LOOKAHEAD_MIN)
                         C_out(ac_idx).vertical_rate_atc = vr_new;
                         if ~isempty(C_out(ac_idx).ATC_approval) && C_out(ac_idx).ATC_approval == 1
                             C_out(ac_idx).ATC_approval = 0;
@@ -244,10 +261,13 @@ while iter < max_iter
         if ~resolved
             hdg_offsets = [20, -20, 30, -30];
             for ac_idx = [idx1, idx2]
+                if has_ownership && ~C_out(ac_idx).is_owned
+                    continue;
+                end
                 orig_hdg = C_work(ac_idx).heading;
                 for d_h = hdg_offsets
                     C_work(ac_idx).heading = mod(orig_hdg + d_h, 360);
-                    if is_pair_clear_cm(C_work, idx1, idx2, LOOKAHEAD_MIN)
+                    if is_valid_resolution(C_work, idx1, idx2, ac_idx, CM_curr, LOOKAHEAD_MIN)
                         C_out(ac_idx).heading_atc = C_work(ac_idx).heading;
                         if ~isempty(C_out(ac_idx).ATC_approval) && C_out(ac_idx).ATC_approval == 1
                             C_out(ac_idx).ATC_approval = 0;
@@ -262,8 +282,9 @@ while iter < max_iter
         end
     end
     
+    % If this pair could not be resolved, mark it and continue to remaining pairs
     if ~resolved
-        break;
+        unresolvable(idx1, idx2) = true;
     end
 end
 
@@ -273,6 +294,9 @@ CM_final = conflictDetect(C_work, LOOKAHEAD_MIN);
 in_conflict = any(CM_final > 0, 1);
 
 for i = 1:n_ac
+    if has_ownership && ~C_out(i).is_owned
+        continue;
+    end
     vr = C_work(i).vertical_rate;
     if abs(vr) <= 50
         continue;
@@ -300,16 +324,20 @@ for i = 1:n_ac
             continue;
         end
     end
-    
+    % Tactical resolution band vs. physical Budapest ACC vertical limits
+    FL_MIN = 120;
+    FL_MAX = 400;
+    ACC_FL_MIN = 95;
+    ACC_FL_MAX = 660;
     % Case 2: Airspace ceiling/floor protection (prevent runaway climb > FL400 or descent < FL120)
-    if (vr > 0 && curr_fl >= FL_MAX - 2)
+    if (vr > 0 && curr_fl >= ACC_FL_MAX - 2)
         C_out(i).vertical_rate_atc = 0;
-        C_out(i).flightlevel_atc   = FL_MAX;
+        C_out(i).flightlevel_atc   = ACC_FL_MAX;
         C_out(i).target_fl         = NaN;
         continue;
-    elseif (vr < 0 && curr_fl <= FL_MIN + 2)
+    elseif (vr < 0 && curr_fl <= ACC_FL_MIN + 2)
         C_out(i).vertical_rate_atc = 0;
-        C_out(i).flightlevel_atc   = FL_MIN;
+        C_out(i).flightlevel_atc   = ACC_FL_MIN;
         C_out(i).target_fl         = NaN;
         continue;
     end
@@ -337,7 +365,11 @@ end
 end
 
 % HELPER: Verify if a specific pair (idx1, idx2) is conflict-free in CM
-function clear_flag = is_pair_clear_cm(C_state, idx1, idx2, lookahead_min)
-    CM_test = conflictDetect(C_state, lookahead_min);
-    clear_flag = (CM_test(idx1, idx2) == 0);
+function valid_flag = is_valid_resolution(C_state, idx1, idx2, ac_idx, CM_prev, lookahead_min)
+% Enforces pair resolution AND strict non-deterioration (no new secondary conflicts).
+CM_test = conflictDetect(C_state, lookahead_min);
+pair_cleared     = (CM_test(idx1, idx2) == 0);
+fewer_conflicts  = (nnz(triu(CM_test, 1)) < nnz(triu(CM_prev, 1)));
+no_new_secondary = ~any(CM_test(ac_idx, :) > 0 & CM_prev(ac_idx, :) == 0);
+valid_flag = pair_cleared && fewer_conflicts && no_new_secondary;
 end
