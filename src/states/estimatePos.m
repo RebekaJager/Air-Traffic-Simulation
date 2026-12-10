@@ -10,6 +10,7 @@ function D = estimatePos(D, t)
 %
 %   Output Argument
 %      D   struct   traffic data with added _mov fields
+
     if isempty(D)
         return;
     end
@@ -26,7 +27,7 @@ function D = estimatePos(D, t)
     dist_deg   = km2deg(dist_km, R_earth_km);
     
     hdg_rad = deg2rad(hdgs);
-    lon_mov = lons + sin(hdg_rad) .* dist_deg;
+    lon_mov = lons + (sin(hdg_rad) .* dist_deg) ./ max(cosd(lats), 1e-6);
     lat_mov = lats + cos(hdg_rad) .* dist_deg;
     
     alt_mov = alts + vrrs .* t;
