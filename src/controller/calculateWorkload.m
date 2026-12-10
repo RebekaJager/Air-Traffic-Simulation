@@ -16,7 +16,7 @@ function [W_inst, W_smooth] = calculateWorkload(D_sec, sector_id, varargin)
 %      * omegas as 1x4 double array (optional), weights for [N, V, C, H]. 
 %         Default is [1, 2, 4, 2].
 %      * lambda as double (optional), exponential smoothing factor. 
-%         Default is 0.7.
+%         Default is 0.
 %
 %   Output Arguments
 %      * W_inst as double, the instantaneous workload for the current step.
@@ -56,29 +56,35 @@ function [W_inst, W_smooth] = calculateWorkload(D_sec, sector_id, varargin)
     
     % Current calls (extracting callsigns for Handover calculation)
     if isempty(D_sec)
-        N = 0;
-        V = 0;
-        C = 0;
+        N = 0; V = 0; C = 0;
         current_calls = {};
     else
+        % Filter strictly owned aircraft for N, V, and sector handover (H) counts
+        if isfield(D_sec, 'is_owned')
+            D_owned = D_sec([D_sec.is_owned] == true);
+        else
+            D_owned = D_sec;
+        end
+
         % 1. Volume (N)
-        N = length(D_sec);
-        
+        N = length(D_owned);
+
         % 2. Vertical Movements (V)
-        % Using > 50 fpm threshold to filter out tiny level-offs/noise
-        V = sum(abs([D_sec.vertical_rate]) > 50);
-        
-        % 3. Conflicts (C)
-        % We reuse the conflictDetect function with a standard 5 min lookahead
-        if N > 1
-            CM = conflictDetect(D_sec, 5);
-            % CM is symmetric, so we divide the total non-zero elements by 2
+        if N > 0
+            V = sum(abs([D_owned.vertical_rate]) > 50);
+            current_calls = {D_owned.callsign};
+        else
+            V = 0;
+            current_calls = {};
+        end
+
+        % 3. Conflicts (C) - includes owned-owned and owned-foreign border conflicts
+        if length(D_sec) > 1
+            CM = conflictDetect(D_owned, 5);
             C = sum(CM(:) > 0) / 2;
         else
             C = 0;
         end
-        
-        current_calls = {D_sec.callsign};
     end
     
     % 4. Handovers (H) & Smoothing Prep
