@@ -90,15 +90,30 @@ for k = 1:length(ActiveSectors) % iterate through active sectors
             if isfield(D_sec_pred, 'heading_atc') && ~isempty(D_sec_pred(idx_p).heading_atc)
                 D_sec_pred(idx_p).heading = mod(D_sec_pred(idx_p).heading_atc, 360);
             end
-            if isfield(D_sec_pred, 'flightlevel_atc') && ~isempty(D_sec_pred(idx_p).flightlevel_atc)
-                D_sec_pred(idx_p).flightlevel = D_sec_pred(idx_p).flightlevel_atc;
-                D_sec_pred(idx_p).altitude = D_sec_pred(idx_p).flightlevel_atc * 100;
-            end
             if isfield(D_sec_pred, 'velocity_atc') && ~isempty(D_sec_pred(idx_p).velocity_atc)
                 D_sec_pred(idx_p).velocity = D_sec_pred(idx_p).velocity_atc;
             end
             if isfield(D_sec_pred, 'vertical_rate_atc') && ~isempty(D_sec_pred(idx_p).vertical_rate_atc)
                 D_sec_pred(idx_p).vertical_rate = D_sec_pred(idx_p).vertical_rate_atc;
+            end
+            if isfield(D_sec_pred, 'flightlevel_atc') && ~isempty(D_sec_pred(idx_p).flightlevel_atc)
+                cmd_fl = D_sec_pred(idx_p).flightlevel_atc;
+                is_lvl_off = isfield(D_sec_pred, 'vertical_rate_atc') && ...
+                    ~isempty(D_sec_pred(idx_p).vertical_rate_atc) && ...
+                    abs(D_sec_pred(idx_p).vertical_rate_atc) <= 50;
+                if is_lvl_off
+                    D_sec_pred(idx_p).flightlevel   = cmd_fl;
+                    D_sec_pred(idx_p).altitude      = cmd_fl * 100;
+                    D_sec_pred(idx_p).vertical_rate = 0;
+                    D_sec_pred(idx_p).target_fl     = NaN;
+                else
+                    D_sec_pred(idx_p).target_fl = cmd_fl;
+                    if cmd_fl > D_sec_pred(idx_p).flightlevel
+                        D_sec_pred(idx_p).vertical_rate = 2000;
+                    elseif cmd_fl < D_sec_pred(idx_p).flightlevel
+                        D_sec_pred(idx_p).vertical_rate = -2000;
+                    end
+                end
             end
         end
 
