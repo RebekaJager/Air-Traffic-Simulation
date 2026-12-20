@@ -37,14 +37,16 @@ if isempty(D_refreshed)
 end
 
 % Preserve extra tracking fields present in D_inside
+nan_fields = {'target_lat', 'target_lon', 'resume_timer_sec', 'target_fl'};
 missing_in_ref = setdiff(fieldnames(D_inside), fieldnames(D_refreshed));
 for f = 1:length(missing_in_ref)
     fn = missing_in_ref{f};
-    if islogical(D_inside(1).(fn))
-        [D_refreshed.(fn)] = deal(false);
-    elseif isnumeric(D_inside(1).(fn))
+    if ismember(fn, nan_fields)
         [D_refreshed.(fn)] = deal(NaN);
+    elseif islogical(D_inside(1).(fn))
+        [D_refreshed.(fn)] = deal(false);
     else
+        % Transient *_atc, *_req, and ATC_approval fields must default to []
         [D_refreshed.(fn)] = deal([]);
     end
 end
